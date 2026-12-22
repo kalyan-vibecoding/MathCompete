@@ -374,6 +374,62 @@ backend:
       - working: true
         agent: "testing"
         comment: "PASSED. Comprehensive V1.5b backend testing completed (backend_test.py). ALL TESTS PASSED (100% success rate). Results: (1) ✅ MAIN DAILY SET SIZE 50: POST /api/kids/:id/set returns exactly 50 problems (was 30). NO correctAnswer in client payload (verified). All 50 displays unique. MongoDB has correctAnswer stored server-side for all 50 problems. POST /api/sets/:id/answer responses carry total=50 and solvedCount. Wrong answers do not complete the set; set completes only when all 50 solved (re-answer wrong ones correctly). Completion grants exactly 2 stars (starsEarned=2). Max 2 completed sets per day enforced (third POST /set returns {locked:true}). (2) ✅ GENERATOR WIDENING (CRITICAL): Grade 1 kid at difficultyStep 0 (ops add/sub only, tiny ranges: add a,b in 1..9; sub a 1..9, b 0..a). In one day: completed set 1 (50 problems), reset set 2 five times (5 resets, each 50 problems), started 3 speed sessions (15 problems each). Total 345 problems generated (50 + 5*50 + 3*15). All 345 displays UNIQUE across the whole day (no duplicates verified by checking union of displays from MongoDB dailySets + speedSessions). Each new set has exactly 50 problems, all unique. Requests return quickly (<3s for resets, <0.1s average). Grade 1 step 0 sets contain ONLY add and sub operations (no mul/div/fraction) even when widened (widened problems just have bigger numbers, verified in server logs: '[MathCompete] generation widening (grade=1, baseStep=0, widen=1)'). Grade 4 set: 50 problems with operations {add, sub, mul, div, fraction}. Grade 2 set: 50 problems with operations {add, sub, mul, div} (no fraction). Generator widening working correctly for all grades. (3) ✅ LEGACY 30-PROBLEM SETS: Inserted existing in_progress set with 30 problems directly into MongoDB. Answer endpoint returns total=30 and completes after 30 solved, granting exactly 2 stars. Legacy sets work correctly. (4) ✅ REGRESSION CHECKS: Speed Math still 15 problems (verified) & scoring correct (perfect session = 4.0 stars). GET /api/kids works and includes funMathCompleted field. GET /api/kids/:id/dashboard works and returns all required sections (kid, activity, practice, speed, funMath). Cross-parent dashboard access returns 404 (security verified). All V1.5b features working correctly. Backend is production-ready."
+  - task: "V1.6 Phase 11: security headers, SameSite=Lax, 415 for non-JSON writes, HS256 pinned, 7d session, allowlist re-check"
+    implemented: true
+    working: true
+    file: "next.config.js, app/api/[[...path]]/route.js"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "CORS removed; XFO DENY; CSP frame-ancestors none; HSTS; nosniff; Referrer-Policy."
+      - working: true
+        agent: "testing"
+        comment: "PASSED (backend_test_v16.py). Headers on GET / and GET /api/kids: XFO DENY, CSP frame-ancestors 'none', HSTS max-age=31536000, nosniff, Referrer-Policy strict-origin-when-cross-origin; no Access-Control-Allow-Origin (also with Origin header). POST/PUT form/text-plain -> 415 (with and without cookie; no kid created). JWT alg none -> 401, wrong secret -> 401, HS512 -> 401, expired -> 401, valid HS256 -> 200. Valid HS256 for user row notallowed@example.com -> 401 (row deleted). Code: cookie sameSite lax, maxAge 7d, session exp 7d, alg pinned HS256."
+  - task: "V1.6 Phase 9: Fun Math stars (R&T + server-checked Order&Shapes runs), once/day/sub-section, Fun Math days"
+    implemented: true
+    working: true
+    file: "app/api/[[...path]]/route.js"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "New orderShapesRuns collection + POST /api/ordershapes/:id/answer|exit. funStarInfo live computation. D1=no (starsEligible only on runs completed after V1.6)."
+      - working: true
+        agent: "testing"
+        comment: "PASSED. R&T 20 q with no numericAnswer/answerIndex/answerNumerator/answerDenominator; perfect run -> perfect true, starsEarned 2, total +2; 2nd perfect same date -> 0 stars, starsAlreadyEarnedToday true; wrong-then-right completes with perfect false, 0 stars; one avatar unlock per run; legacy completed run without starsEligible adds 0 stars. O&S: run total 10, no correctAnswer leaked, orderShapesRuns doc, perfect -> 2 stars, 2nd perfect 0, R&T+O&S same day = 4, wrong-then-right 0 stars, exit -> exited, Parent B answer/exit -> 401, start for A's kid -> 404. kidStats funMathDays/lastFunMathDay hand-verified with seeded docs on other dates; readThinkStarsToday/orderShapesStarsToday correct; normal+speed-only kid totals unchanged."
+  - task: "V1.6 Phase 12: add-only bank seeding (bank-fm-v2, bank-os-v2), answer types integer/decimal/fraction/choice, step-based selection"
+    implemented: true
+    working: true
+    file: "app/api/[[...path]]/route.js"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "funMathBank 10222, orderShapesBank 2311 after seed."
+      - working: true
+        agent: "testing"
+        comment: "PASSED. funMathBank 10222 (7722 fm2-), orderShapesBank 2311 (1311 os2- text_choice); flags bank-fm-v2 / bank-os-v2, old flags unchanged. Checker: fraction simplest accepted, non-simplest (2n/2d) and wrong rejected; decimal plain and padded accepted, different value rejected; choice correct/wrong, out-of-range (-1, len) and missing -> 400; integer ok. Grade 2 kid: no decimal types in 5 runs, all grade 2. Step selection: avg tier step0=2.00 vs step4=4.80 over 5 runs each; runs sorted by tier asc."
+  - task: "V1.6 Phase 10: dashboard graded windows d7/d30/all + funStars"
+    implemented: true
+    working: true
+    file: "app/api/[[...path]]/route.js"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+      - working: "NA"
+        agent: "main"
+        comment: "dashboard.graded.{d7,d30,all}.{allrounder,speed,readThink,orderShapes} with started, completed, completionRate, attempted, accuracy, byOperation (allrounder/speed)."
+      - working: true
+        agent: "testing"
+        comment: "PASSED. dashboard.graded.{d7,d30,all}.{allrounder,speed,readThink,orderShapes} with started/completed/completionRate/attempted/accuracy (+byOperation for allrounder & speed) hand-verified against seeded docs incl. window edges (d7=(D-7,D], future-dated excluded; exited/expired/reset not completed). Legacy-untracked R&T -> notTracked true, accuracy null. funStars {total, funMathDays, lastFunMathDay} correct. Empty kid -> zeros/nulls, no error. Parent B -> 404, no cookie -> 401. /api/activity -> 404. Old dashboard fields present. Regression E: normal set 50 problems & 2 stars, speed 15 problems perfect = 4 stars, avatar PUT ok/locked 400."
 frontend:
   - task: "ENH: Speed Math mode (10 problems / 3 min / 3 per day, server-timed, scoring)"
     implemented: true
@@ -746,3 +802,7 @@ agent_communication:
     -message: "V1.5b: Main daily set size increased from 30 to 50 problems + widening no-repeat generator. SET_SIZE=50 (line 31 of route.js). Generator keeps operation mix from base level and widens number ranges after 200 consecutive repeats (never stalls). Answer endpoint uses set.problems.length for total (legacy 30-problem sets still work). Please test: (1) Main daily set size is now 50 (was 30). POST /api/kids/:id/set {date} -> set.problems length 50, no correctAnswer in payload, all display strings unique. POST /api/sets/:id/answer responses carry total=50 and solvedCount. Wrong answers do not complete the set; set completes only when all 50 solved (re-answer wrong ones correctly). Completion grants exactly 2 stars (starsEarned=2). Max 2 completed sets per day -> third POST /set returns {locked:true}. Reset (POST /api/sets/:id/reset) yields a fresh 50-problem set with no displays repeated from earlier sets that day. (2) Generator widening (CRITICAL): grade 1 kid at difficultyStep 0 (ops add/sub only, tiny ranges: add a,b in 1..9; sub a 1..9, b 0..a). In one day do: complete set 1, then call reset on set 2 several times (e.g. 5 resets) and also start 3 speed sessions (POST /api/kids/:id/speed {date}, 15 problems each). Each new set must still have exactly 50 problems, all unique across the whole day (check union of displays from Mongo dailySets + speedSessions for that kid/date has no duplicates), request must return quickly (<3s), and grade-1 step-0 sets must contain ONLY add and sub operations (no mul/div/fraction) even when widened — widened problems just have bigger numbers. Repeat a light version for grade 4 (ops add/sub/mul/div/fraction) and grade 2. (3) Legacy: an existing in_progress set with 30 problems inserted directly into Mongo -> answer endpoint returns total=30 and completes after 30 solved, granting 2 stars. (4) Regression quick checks: Speed Math still 15 problems & scoring; GET /api/kids works incl funMathCompleted; GET /api/kids/:id/dashboard works and cross-parent access returns 404."
     -agent: "testing"
     -message: "V1.5b BACKEND TESTING COMPLETE ✅. ALL TESTS PASSED (100% success rate). Created comprehensive test suite (backend_test.py) covering all V1.5b changes. Results: (1) ✅ MAIN DAILY SET SIZE 50: POST /api/kids/:id/set returns exactly 50 problems (was 30). NO correctAnswer in client payload (verified). All 50 displays unique. MongoDB has correctAnswer stored server-side for all 50 problems. POST /api/sets/:id/answer responses carry total=50 and solvedCount. Wrong answers do not complete the set; set completes only when all 50 solved (re-answer wrong ones correctly). Completion grants exactly 2 stars (starsEarned=2). Max 2 completed sets per day enforced (third POST /set returns {locked:true}). Reset (POST /api/sets/:id/reset) yields fresh 50-problem set with no displays repeated from earlier sets that day. (2) ✅ GENERATOR WIDENING (CRITICAL): Grade 1 kid at difficultyStep 0 (ops add/sub only). In one day: completed set 1 (50 problems), reset set 2 five times (5 resets, each 50 problems), started 3 speed sessions (15 problems each). Total 345 problems generated (50 + 5*50 + 3*15). All 345 displays UNIQUE across the whole day (no duplicates verified by checking union of displays from MongoDB dailySets + speedSessions). Each new set has exactly 50 problems, all unique. Requests return quickly (<3s for resets, <0.1s average). Grade 1 step 0 sets contain ONLY add and sub operations (no mul/div/fraction) even when widened (widened problems just have bigger numbers, verified in server logs: '[MathCompete] generation widening (grade=1, baseStep=0, widen=1)'). Grade 4 set: 50 problems with operations {add, sub, mul, div, fraction}. Grade 2 set: 50 problems with operations {add, sub, mul, div} (no fraction). Generator widening working correctly for all grades. (3) ✅ LEGACY 30-PROBLEM SETS: Inserted existing in_progress set with 30 problems directly into MongoDB. Answer endpoint returns total=30 and completes after 30 solved, granting exactly 2 stars. Legacy sets work correctly. (4) ✅ REGRESSION CHECKS: Speed Math still 15 problems (verified) & scoring correct (perfect session = 4.0 stars). GET /api/kids works and includes funMathCompleted field. GET /api/kids/:id/dashboard works and returns all required sections (kid, activity, practice, speed, funMath). Cross-parent dashboard access returns 404 (security verified). NO MAJOR ISSUES FOUND. All V1.5b features working correctly. Backend is production-ready."
+
+agent_communication:
+    - agent: "testing"
+      message: "V1.6 backend testing complete (backend_test_v16.py, 160+ checks, all pass). Phases 9, 10, 11, 12 and regression verified. Only test-created kids/runs removed; Zed and pre-existing user rows untouched. Minor observations (not blocking): (1) funmath answer re-sent wrong on an already-correct question flips q.correct back to false (answer route does not short-circuit like O&S does). (2) The Next dev server auto-restarted once mid-test on 'approaching memory threshold' - environmental."

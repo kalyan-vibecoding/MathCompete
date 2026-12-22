@@ -160,6 +160,46 @@ async function getDb() {
     }
     cached.osSeeded = true
   }
+  // V1.6 Phase 12: ADD-ONLY bank upgrades. Never deleteMany: inserts only items whose id is not present,
+  // so live runs (which look questions up by id) and old dashboard data stay intact.
+  if (!cached.fm2Seeded) {
+    const ref = db.collection('reference')
+    const flag = await ref.findOne({ key: 'funmathSeedVersionV2' })
+    if (!flag || flag.value !== 'bank-fm-v2') {
+      const bank = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'funmath_bank_v2_additions.json'), 'utf8'))
+      const fm = db.collection('funMathBank')
+      const have = new Set((await fm.find({ id: { $in: bank.map((x) => x.id) } }, { projection: { id: 1 } }).toArray()).map((x) => x.id))
+      const items = bank.filter((x) => x.id && !have.has(x.id)).map((x) => {
+        const it = {
+          id: x.id, grade: x.grade, questionText: x.questionText, operationTag: x.operationTag,
+          difficultyTier: x.difficultyTier, answerType: x.answerType || 'integer', topicTag: x.topicTag || null, createdAt: new Date(),
+        }
+        for (const k of ['numericAnswer', 'decimalPlaces', 'options', 'answerIndex', 'answerNumerator', 'answerDenominator']) if (x[k] !== undefined) it[k] = x[k]
+        return it
+      })
+      if (items.length) await fm.insertMany(items)
+      await ref.updateOne({ key: 'funmathSeedVersionV2' }, { $set: { key: 'funmathSeedVersionV2', value: 'bank-fm-v2', inserted: items.length, updatedAt: new Date() } }, { upsert: true })
+    }
+    cached.fm2Seeded = true
+  }
+  if (!cached.os2Seeded) {
+    const ref = db.collection('reference')
+    const flag = await ref.findOne({ key: 'orderShapesSeedVersionV2' })
+    if (!flag || flag.value !== 'bank-os-v2') {
+      const bank = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'order_shapes_bank_v2.json'), 'utf8'))
+      const os = db.collection('orderShapesBank')
+      const have = new Set((await os.find({}, { projection: { id: 1 } }).toArray()).map((x) => x.id))
+      const items = bank.filter((x) => x.id && !have.has(x.id)).map((x) => ({
+        id: x.id, grade: x.grade, strand: x.strand, questionType: x.questionType, topicTag: x.topicTag || null,
+        prompt: x.prompt, displayData: x.displayData || {}, options: x.options,
+        correctAnswer: x.correctAnswer, difficultyTier: x.difficultyTier,
+        createdAt: x.createdAt ? new Date(x.createdAt) : new Date(),
+      }))
+      if (items.length) await os.insertMany(items)
+      await ref.updateOne({ key: 'orderShapesSeedVersionV2' }, { $set: { key: 'orderShapesSeedVersionV2', value: 'bank-os-v2', inserted: items.length, updatedAt: new Date() } }, { upsert: true })
+    }
+    cached.os2Seeded = true
+  }
   return db
 }
 
@@ -171,7 +211,7 @@ async function makeSession(userId, email) {
     .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
     .setSubject(userId)
     .setIssuedAt()
-    .setExpirationTime('30d')
+    .setExpirationTime('7d') // V1.6: 7-day sessions
     .sign(secret())
 }
 
@@ -179,11 +219,14 @@ async function getParent(req) {
   const token = req.cookies.get(COOKIE)?.value
   if (!token) return null
   try {
-    const { payload } = await jwtVerify(token, secret())
+    const { payload } = await jwtVerify(token, secret(), { algorithms: ['HS256'] }) // V1.6: pinned alg
     if (payload.role !== 'parent' || !payload.sub) return null
     const db = await getDb()
     const user = await db.collection('users').findOne({ id: payload.sub })
-    return user || null
+    if (!user) return null
+    // V1.6: re-check the allowlist on every request, so removing an email cuts access immediately
+    if (!parseAllowlist()[String(user.email || '').toLowerCase()]) return null
+    return user
   } catch (e) {
     return null
   }
@@ -377,6 +420,26 @@ function computeStreak(dates) {
   return streak
 }
 
+// V1.6 Phase 9: Fun Math stars, computed live (no stored counter).
+// 2 stars per sub-section (Read and Think, Order and Shapes) per date that has at least one PERFECT
+// (every question right on the first try) completed run. Read and Think counts only runs finished
+// after V1.6 shipped (starsEligible) so no existing total jumps (decision D1 = no).
+const FUN_STARS = 2
+async function funStarInfo(db, kidId) {
+  const rt = await db.collection('funMathRuns').find({ kidId, status: 'completed' }, { projection: { date: 1, firstTry: 1, starsEligible: 1 } }).toArray()
+  const os = await db.collection('orderShapesRuns').find({ kidId, status: 'completed' }, { projection: { date: 1, firstTry: 1 } }).toArray()
+  const rtStarDates = new Set(rt.filter((r) => r.starsEligible === true && r.firstTry === true).map((r) => r.date))
+  const osStarDates = new Set(os.filter((r) => r.firstTry === true).map((r) => r.date))
+  const byDate = {}
+  for (const d of rtStarDates) byDate[d] = (byDate[d] || 0) + FUN_STARS
+  for (const d of osStarDates) byDate[d] = (byDate[d] || 0) + FUN_STARS
+  const total = Object.values(byDate).reduce((a, b) => a + b, 0)
+  // A Fun Math day = both sub-sections completed (all answered correctly, perfect or not) on that date
+  const rtDone = new Set(rt.map((r) => r.date))
+  const both = [...new Set(os.map((r) => r.date))].filter((d) => rtDone.has(d)).sort()
+  return { byDate, total, rtStarDates, osStarDates, funMathDays: both.length, lastFunMathDay: both[both.length - 1] || null, rtCompleted: rt.length, osCompleted: os.length }
+}
+
 async function kidStats(db, kid, today) {
   // One-time additive migration to the illustrated avatar system (legacy fields untouched).
   if (!AVATAR_IDS.includes(kid.avatarId) || !Array.isArray(kid.unlockedAvatars) || !kid.unlockedAvatars.length) {
@@ -391,11 +454,13 @@ async function kidStats(db, kid, today) {
 
   const normalStars = completed.length * 2
   const speedStars = finishedSpeed.reduce((s, x) => s + speedScore(x), 0)
-  const totalStars = round1(clamp0(normalStars + speedStars))
+  const fun = await funStarInfo(db, kid.id)
+  const totalStars = round1(clamp0(normalStars + speedStars + fun.total))
 
   const byDate = {}
   for (const s of completed) byDate[s.date] = (byDate[s.date] || 0) + 2
   for (const x of finishedSpeed) byDate[x.date] = (byDate[x.date] || 0) + speedScore(x)
+  for (const [d, v] of Object.entries(fun.byDate)) byDate[d] = (byDate[d] || 0) + v
   const dates = Object.keys(byDate).sort()
   const history = dates.map((d) => ({ date: d, stars: round1(clamp0(byDate[d])) }))
 
@@ -410,7 +475,7 @@ async function kidStats(db, kid, today) {
   }
   speedEver = (await db.collection('speedSessions').countDocuments({ kidId: kid.id })) > 0
   // V1.5: Fun Math (Read & Think) completions — computed live, never stored
-  const funMathCompleted = await db.collection('funMathRuns').countDocuments({ kidId: kid.id, status: 'completed' })
+  const funMathCompleted = fun.rtCompleted
   return {
     id: kid.id,
     firstName: kid.firstName,
@@ -432,6 +497,12 @@ async function kidStats(db, kid, today) {
     speedLocked: speedUsedToday >= MAX_SPEED_PER_DAY,
     speedEver,
     funMathCompleted,
+    // V1.6: days on which BOTH Read and Think and Order and Shapes were completed
+    funMathDays: fun.funMathDays,
+    lastFunMathDay: fun.lastFunMathDay,
+    funStarsToday: today ? (fun.byDate[today] || 0) : 0,
+    readThinkStarsToday: today ? fun.rtStarDates.has(today) : false,
+    orderShapesStarsToday: today ? fun.osStarDates.has(today) : false,
   }
 }
 
@@ -451,12 +522,56 @@ function bestStreakOf(dates) {
   return best
 }
 
+// V1.6 Phase 10: per-exercise accuracy (first try correct / attempted), completion rate (completed / started;
+// exited, expired and reset count as not completed) and accuracy by operation, for dates in (from, to].
+// accuracy is null when nothing in the window was tracked (UI shows "not tracked yet" / "no activity").
+function gradedWindow(sets, speeds, runs, osRuns, from, to) {
+  const inW = (x) => x.date > from && x.date <= to
+  const OPS = ['add', 'sub', 'mul', 'div', 'fraction']
+  const opsOut = (m) => OPS.filter((k) => m[k]).map((k) => ({ operation: k, attempted: m[k].a, accuracy: pct(m[k].c, m[k].a) }))
+  // Allrounder test (normal sets)
+  const S = sets.filter(inW); let sa = 0, sc = 0; const sOps = {}
+  for (const s of S) for (const p of (s.problems || [])) {
+    if (!(p.attempts > 0)) continue
+    sa++; if (p.firstTryCorrect) sc++
+    const o = sOps[p.operation] || (sOps[p.operation] = { a: 0, c: 0 }); o.a++; if (p.firstTryCorrect) o.c++
+  }
+  // Speed Math (one try per problem)
+  const P = speeds.filter(inW); let pa = 0, pc = 0; const pOps = {}
+  for (const s of P) for (const p of (s.problems || [])) {
+    if (!p.answered) continue
+    pa++; if (p.correct) pc++
+    const o = pOps[p.operation] || (pOps[p.operation] = { a: 0, c: 0 }); o.a++; if (p.correct) o.c++
+  }
+  // Read and Think (attempts tracked since V1.5)
+  const R = runs.filter(inW); let ra = 0, rc = 0, rUntracked = 0
+  for (const r of R) for (const q of (r.questions || [])) {
+    if (q.attempts > 0) { ra++; if (q.firstTryCorrect) rc++ } else if (q.answered) rUntracked++
+  }
+  // Order and Shapes (server checked since V1.6)
+  const O = osRuns.filter(inW); let oa = 0, oc = 0
+  for (const r of O) for (const q of (r.questions || [])) { if (q.attempts > 0) { oa++; if (q.firstTryCorrect) oc++ } }
+  const block = (list, doneStatus, a, c, extra = {}) => ({
+    started: list.length, completed: list.filter((x) => x.status === doneStatus).length,
+    completionRate: pct(list.filter((x) => x.status === doneStatus).length, list.length),
+    attempted: a, accuracy: pct(c, a), ...extra,
+  })
+  return {
+    allrounder: block(S, 'completed', sa, sc, { byOperation: opsOut(sOps) }),
+    speed: block(P, 'finished', pa, pc, { byOperation: opsOut(pOps) }),
+    readThink: block(R, 'completed', ra, rc, { notTracked: ra === 0 && rUntracked > 0 }),
+    orderShapes: block(O, 'completed', oa, oc),
+  }
+}
+
 async function kidDashboard(db, kid, today) {
   const base = await kidStats(db, kid, today)
   const ref = today || ymd(new Date())
   const sets = await db.collection('dailySets').find({ kidId: kid.id }).toArray()
   const speeds = await db.collection('speedSessions').find({ kidId: kid.id }).toArray()
   const runs = await db.collection('funMathRuns').find({ kidId: kid.id }).toArray()
+  const osRuns = await db.collection('orderShapesRuns').find({ kidId: kid.id }).toArray()
+  const fun = await funStarInfo(db, kid.id)
 
   const completedSets = sets.filter((s) => s.status === 'completed')
   const finishedSpeed = speeds.filter((s) => s.status === 'finished')
@@ -468,6 +583,7 @@ async function kidDashboard(db, kid, today) {
     ...completedSets.map((s) => s.date),
     ...finishedSpeed.map((s) => s.date),
     ...touchedRuns.map((r) => r.date),
+    ...osRuns.filter((r) => (r.questions || []).some((q) => q.attempts > 0)).map((r) => r.date),
   ].filter(Boolean))
   const activeDates = [...activeSet].sort()
   const inWindow = (n) => activeDates.filter((d) => d > addDays(ref, -n) && d <= ref).length
@@ -515,13 +631,14 @@ async function kidDashboard(db, kid, today) {
   const last14 = []
   for (let i = 13; i >= 0; i--) {
     const d = addDays(ref, -i)
-    const dayStars = completedSets.filter((s) => s.date === d).length * 2 + finishedSpeed.filter((s) => s.date === d).reduce((a, s) => a + speedScore(s), 0)
+    const dayStars = completedSets.filter((s) => s.date === d).length * 2 + finishedSpeed.filter((s) => s.date === d).reduce((a, s) => a + speedScore(s), 0) + (fun.byDate[d] || 0)
     last14.push({
       date: d,
       active: activeSet.has(d),
       practiceSets: completedSets.filter((s) => s.date === d).length,
       speedSessions: finishedSpeed.filter((s) => s.date === d).length,
       funMathRuns: completedRuns.filter((r) => r.date === d).length,
+      orderShapesRuns: osRuns.filter((r) => r.date === d && r.status === 'completed').length,
       stars: round1(clamp0(dayStars)),
     })
   }
@@ -555,6 +672,13 @@ async function kidDashboard(db, kid, today) {
       perfectSessions: perfect,
       recent: recentSpeed,
     },
+    // V1.6 Phase 10: graded activities only, with 7 / 30 day / all-time windows
+    graded: {
+      d7: gradedWindow(sets, speeds, runs, osRuns, addDays(ref, -7), ref),
+      d30: gradedWindow(sets, speeds, runs, osRuns, addDays(ref, -30), ref),
+      all: gradedWindow(sets, speeds, runs, osRuns, '0000-00-00', ref),
+    },
+    funStars: { total: fun.total, funMathDays: fun.funMathDays, lastFunMathDay: fun.lastFunMathDay },
     funMath: {
       completed: completedRuns.length,
       started: runs.length,
@@ -594,10 +718,68 @@ async function speedResultPayload(db, kid, session, today) {
   }
 }
 
+// ----------------------------- V1.6: Fun Math helpers --------------------------
+const OS_RUN_SIZE = 10
+// client-safe view of a Read and Think question: NEVER any answer field
+function clientFunQuestion(q) {
+  const t = q.answerType || 'integer'
+  const out = { id: q.id, questionText: q.questionText, answerType: t }
+  if (t === 'decimal') out.decimalPlaces = q.decimalPlaces || 2
+  if (t === 'choice') out.options = q.options || []
+  return out
+}
+// server-side answer check for every answer type
+function checkFunAnswer(item, body) {
+  const t = item.answerType || 'integer'
+  if (t === 'choice') {
+    const i = Number(body.answerIndex)
+    if (!Number.isInteger(i) || i < 0 || i >= (item.options || []).length) return { error: 'Pick one of the options.' }
+    return { correct: i === item.answerIndex, given: i }
+  }
+  if (t === 'fraction') {
+    let n = body.numerator, d = body.denominator
+    if ((n === undefined || d === undefined) && typeof body.answer === 'string' && body.answer.includes('/')) [n, d] = body.answer.split('/')
+    n = Number(n); d = Number(d)
+    if (!Number.isInteger(n) || !Number.isInteger(d) || d <= 0 || n < 0) return { error: 'Enter a top and bottom number.' }
+    // simplest form required: 6/8 is wrong when 3/4 is asked
+    return { correct: n === item.answerNumerator && d === item.answerDenominator, given: `${n}/${d}` }
+  }
+  const raw = typeof body.answer === 'string' ? body.answer.trim() : body.answer
+  if (raw === '' || raw === null || raw === undefined) return { error: 'Answer must be a number.' }
+  const x = Number(raw)
+  if (!Number.isFinite(x)) return { error: 'Answer must be a number.' }
+  if (t === 'decimal') return { correct: Math.abs(x - Number(item.numericAnswer)) < 1e-9, given: x } // 0.5 == 0.50, 0.55 rejected
+  return { correct: x === item.numericAnswer, given: x }
+}
+// pick `count` bank ids for a kid's step: mostly from the step's tier, a few from one tier below,
+// avoiding ids in `seen` (last 30 days) where the bank allows.
+function pickByStep(bank, step, count, seen) {
+  const tiers = [...new Set(bank.map((q) => q.difficultyTier || 3))].sort((a, b) => a - b)
+  const ti = Math.round((Math.max(0, Math.min(MAX_STEP, step)) / MAX_STEP) * (tiers.length - 1))
+  const byTier = (t) => shuffle(bank.filter((q) => (q.difficultyTier || 3) === t))
+  const fresh = (arr) => [...arr.filter((q) => !seen.has(q.id)), ...arr.filter((q) => seen.has(q.id))]
+  const out = []; const used = new Set()
+  const take = (arr, n) => { for (const q of fresh(arr)) { if (out.length >= count || n <= 0) break; if (used.has(q.id)) continue; used.add(q.id); out.push(q.id); n-- } }
+  const below = ti > 0 ? tiers[ti - 1] : null
+  const nBelow = below === null ? 0 : Math.round(count * 0.2)
+  take(byTier(tiers[ti]), count - nBelow)
+  if (below !== null) take(byTier(below), nBelow)
+  // fill any shortfall from the nearest tiers outward
+  for (let k = 1; out.length < count && k < tiers.length; k++) {
+    if (tiers[ti - k] !== undefined) take(byTier(tiers[ti - k]), count - out.length)
+    if (tiers[ti + k] !== undefined) take(byTier(tiers[ti + k]), count - out.length)
+  }
+  return out
+}
+
 // ----------------------------- main router -----------------------------------
 async function route(req, method) {
   const url = new URL(req.url)
   const parts = url.pathname.replace(/^\/api\/?/, '').split('/').filter(Boolean)
+  // V1.6: every write must be JSON (blocks simple cross-site form posts)
+  if (['POST', 'PUT'].includes(method) && !(req.headers.get('content-type') || '').toLowerCase().includes('application/json')) {
+    return json({ error: 'Content-Type must be application/json' }, 415)
+  }
   const body = ['POST', 'PUT'].includes(method) ? await req.json().catch(() => ({})) : {}
 
   // ---- health ----
@@ -643,14 +825,14 @@ async function route(req, method) {
     }
     const token = await makeSession(user.id, user.email)
     const res = json({ user: { id: user.id, email: user.email, name: user.name } })
-    res.cookies.set(COOKIE, token, { httpOnly: true, secure: true, sameSite: 'none', path: '/', maxAge: 60 * 60 * 24 * 30 })
+    res.cookies.set(COOKIE, token, { httpOnly: true, secure: true, sameSite: 'lax', path: '/', maxAge: 60 * 60 * 24 * 7 })
     return res
   }
 
   // ---- auth: logout ----
   if (parts[0] === 'auth' && parts[1] === 'logout' && method === 'POST') {
     const res = json({ ok: true })
-    res.cookies.set(COOKIE, '', { httpOnly: true, secure: true, sameSite: 'none', path: '/', maxAge: 0 })
+    res.cookies.set(COOKIE, '', { httpOnly: true, secure: true, sameSite: 'lax', path: '/', maxAge: 0 })
     return res
   }
 
@@ -956,27 +1138,39 @@ async function route(req, method) {
     return json({ ok: true, kid: await kidStats(db, kid, session.date) })
   }
 
-  // ---- start a FUN MATH run ----  POST /api/kids/:id/funmath { date }
+  // ---- start a FUN MATH (Read and Think) run ----  POST /api/kids/:id/funmath { date }
+  // V1.6 Phase 12: questions follow the kid's grade AND difficultyStep (tier window + a few from one tier
+  // below), sorted easy -> hard; avoids questions the kid saw in the last 30 days where the bank allows.
   if (parts[0] === 'kids' && parts[2] === 'funmath' && method === 'POST') {
     const kid = await kidsCol.findOne({ id: parts[1], userId: parent.id })
     if (!kid) return json({ error: 'Kid not found' }, 404)
     const date = (body.date || ymd(new Date())).toString()
-    const bank = await db.collection('funMathBank').find({ grade: kid.grade }).toArray()
+    const bank = await db.collection('funMathBank').find({ grade: kid.grade }, { projection: { id: 1, difficultyTier: 1 } }).toArray()
     if (bank.length < FUNRUN_SIZE) return json({ error: 'Question bank not ready.' }, 503)
-    const picked = shuffle([...bank]).slice(0, FUNRUN_SIZE)
+    const since = /^\d{4}-\d{2}-\d{2}$/.test(date) ? addDays(date, -30) : '0000-00-00'
+    const recentRuns = await db.collection('funMathRuns').find({ kidId: kid.id, date: { $gt: since } }, { projection: { questions: 1 } }).toArray()
+    const seen = new Set(recentRuns.flatMap((r) => (r.questions || []).map((q) => q.id)))
+    const pickedIds = pickByStep(bank, kid.difficultyStep || 0, FUNRUN_SIZE, seen)
+    const full = await db.collection('funMathBank').find({ id: { $in: pickedIds } }).toArray()
+    const byId = Object.fromEntries(full.map((q) => [q.id, q]))
+    const picked = pickedIds.map((id) => byId[id]).filter(Boolean)
       .sort((a, b) => (a.difficultyTier || 3) - (b.difficultyTier || 3)) // ramp easy -> hard
     const run = {
       id: uuidv4(), kidId: kid.id, date, status: 'in_progress',
+      difficultyStep: kid.difficultyStep || 0,
       questions: picked.map((q) => ({ id: q.id, answered: false, correct: false, given: null })),
       colorUnlocked: null, createdAt: new Date(),
     }
     await db.collection('funMathRuns').insertOne(run)
     return json({
-      run: { id: run.id, total: FUNRUN_SIZE, questions: picked.map((q) => ({ id: q.id, questionText: q.questionText })) },
+      run: { id: run.id, total: picked.length, questions: picked.map(clientFunQuestion) },
+      starsAlreadyEarnedToday: !!(await funStarInfo(db, kid.id)).rtStarDates.has(date),
     })
   }
 
-  // ---- answer a FUN MATH question ----  POST /api/funmath/:id/answer { questionId, answer }
+  // ---- answer a FUN MATH question ----  POST /api/funmath/:id/answer
+  //      body: { questionId, answer } (integer/decimal) | { questionId, numerator, denominator } (fraction)
+  //            | { questionId, answerIndex } (choice)
   if (parts[0] === 'funmath' && parts[2] === 'answer' && method === 'POST') {
     const run = await db.collection('funMathRuns').findOne({ id: parts[1] })
     if (!run) return json({ error: 'Run not found' }, 404)
@@ -986,14 +1180,14 @@ async function route(req, method) {
 
     const q = run.questions.find((x) => x.id === body.questionId)
     if (!q) return json({ error: 'Question not found' }, 400)
-    const bankItem = await db.collection('funMathBank').findOne({ id: body.questionId })
+    if (q.correct) return json({ correct: true, alreadyAnswered: true, runComplete: false, correctCount: run.questions.filter((x) => x.correct).length, total: run.questions.length })
+    const bankItem = await db.collection('funMathBank').findOne({ id: q.id })
     if (!bankItem) return json({ error: 'Question not found' }, 400)
-    const answer = Number(body.answer)
-    if (!Number.isFinite(answer)) return json({ error: 'Answer must be a number.' }, 400)
+    const checked = checkFunAnswer(bankItem, body)
+    if (checked.error) return json({ error: checked.error }, 400)
 
-    q.answered = true; q.given = answer
-    q.correct = answer === bankItem.numericAnswer
-    // V1.5 (additive): per-question attempt tracking for the parent dashboard
+    q.answered = true; q.given = checked.given
+    q.correct = checked.correct
     q.attempts = (q.attempts || 0) + 1
     if (q.correct && q.attempts === 1) q.firstTryCorrect = true
     const correctCount = run.questions.filter((x) => x.correct).length
@@ -1001,16 +1195,23 @@ async function route(req, method) {
 
     if (allCorrect) {
       const firstTry = run.questions.every((x) => x.firstTryCorrect === true)
+      const before = await funStarInfo(db, kid.id)
+      const alreadyEarned = before.rtStarDates.has(run.date)
       // grant exactly one new avatar (server-side), in the fixed order, until the kid owns them all
       const owned = avatarDefaults(kid).unlockedAvatars
       const next = AVATAR_IDS.find((a) => !owned.includes(a))
       let unlockedAvatars = owned
       if (next) { unlockedAvatars = [...owned, next]; await kidsCol.updateOne({ id: kid.id }, { $set: { unlockedAvatars } }) }
-      await db.collection('funMathRuns').updateOne({ id: run.id }, { $set: { questions: run.questions, status: 'completed', avatarUnlocked: next || null, firstTry, completedAt: new Date() } })
-      return json({ correct: true, runComplete: true, avatarUnlocked: next || null, allOwned: !next, unlockedAvatars, correctCount })
+      await db.collection('funMathRuns').updateOne({ id: run.id }, { $set: { questions: run.questions, status: 'completed', avatarUnlocked: next || null, firstTry, starsEligible: true, completedAt: new Date() } })
+      const stats = await kidStats(db, kid, run.date)
+      return json({
+        correct: true, runComplete: true, avatarUnlocked: next || null, allOwned: !next, unlockedAvatars, correctCount,
+        perfect: firstTry, starsEarned: firstTry && !alreadyEarned ? FUN_STARS : 0, starsAlreadyEarnedToday: alreadyEarned,
+        totalStars: stats.totalStars, starsToday: stats.todayStars,
+      })
     }
     await db.collection('funMathRuns').updateOne({ id: run.id }, { $set: { questions: run.questions } })
-    return json({ correct: q.correct, message: q.correct ? null : 'Almost! Try again', correctCount, total: FUNRUN_SIZE, runComplete: false })
+    return json({ correct: q.correct, message: q.correct ? null : 'Almost! Try again', correctCount, total: run.questions.length, runComplete: false })
   }
 
   // ---- exit a FUN MATH run ----  POST /api/funmath/:id/exit
@@ -1023,19 +1224,77 @@ async function route(req, method) {
     return json({ ok: true })
   }
 
-  // ---- Order and Shapes: 10 random questions for the kid's grade (unscored, no reward) ----
-  //      Full data incl correctAnswer is returned (safe: nothing scored, same trust as Just Practice).
+  // ---- V1.6 Phase 9: Order and Shapes is now SERVER CHECKED ----  POST /api/kids/:id/ordershapes { date }
+  //      Creates an orderShapesRuns record; questions are returned WITHOUT correctAnswer.
   if (parts[0] === 'kids' && parts[2] === 'ordershapes' && method === 'POST') {
     const kid = await kidsCol.findOne({ id: parts[1], userId: parent.id })
     if (!kid) return json({ error: 'Kid not found' }, 404)
+    const date = (body.date || ymd(new Date())).toString()
     const all = await db.collection('orderShapesBank').find({ grade: kid.grade }).toArray()
-    if (all.length < 10) return json({ error: 'Order and Shapes bank not ready.' }, 503)
-    const picked = shuffle([...all]).slice(0, 10).sort((a, b) => (a.difficultyTier || 3) - (b.difficultyTier || 3))
-    const questions = picked.map((q) => ({
-      id: q.id, strand: q.strand, questionType: q.questionType, prompt: q.prompt,
-      displayData: q.displayData, options: q.options, correctAnswer: q.correctAnswer,
-    }))
-    return json({ questions })
+    if (all.length < OS_RUN_SIZE) return json({ error: 'Order and Shapes bank not ready.' }, 503)
+    const picked = shuffle([...all]).slice(0, OS_RUN_SIZE).sort((a, b) => (a.difficultyTier || 3) - (b.difficultyTier || 3))
+    const run = {
+      id: uuidv4(), kidId: kid.id, date, status: 'in_progress',
+      questions: picked.map((q) => ({ id: q.id, attempts: 0, firstTryCorrect: false, correct: false })),
+      firstTry: false, createdAt: new Date(),
+    }
+    await db.collection('orderShapesRuns').insertOne(run)
+    const questions = picked.map((q) => {
+      // make sure the right answer is always one of the choices (defends against bank drift), then strip it
+      let options = Array.isArray(q.options) && q.options.length ? [...q.options] : null
+      if (options && !options.some((o) => String(o).trim() === String(q.correctAnswer).trim())) options[options.length - 1] = q.correctAnswer
+      return { id: q.id, strand: q.strand, questionType: q.questionType, prompt: q.prompt, displayData: q.displayData || {}, options }
+    })
+    return json({
+      run: { id: run.id, total: questions.length },
+      questions,
+      starsAlreadyEarnedToday: (await funStarInfo(db, kid.id)).osStarDates.has(date),
+    })
+  }
+
+  // ---- answer an Order and Shapes question ----  POST /api/ordershapes/:id/answer { questionId, answer }
+  if (parts[0] === 'ordershapes' && parts[2] === 'answer' && method === 'POST') {
+    const osCol = db.collection('orderShapesRuns')
+    const run = await osCol.findOne({ id: parts[1] })
+    if (!run) return json({ error: 'Run not found' }, 404)
+    const kid = await kidsCol.findOne({ id: run.kidId, userId: parent.id })
+    if (!kid) return unauthorized()
+    if (run.status !== 'in_progress') return json({ error: 'Run already finished.' }, 400)
+    const q = run.questions.find((x) => x.id === body.questionId)
+    if (!q) return json({ error: 'Question not found' }, 400)
+    if (body.answer === undefined || body.answer === null || String(body.answer).trim() === '') return json({ error: 'Answer required.' }, 400)
+    const item = await db.collection('orderShapesBank').findOne({ id: q.id })
+    if (!item) return json({ error: 'Question not found' }, 400)
+    if (q.correct) return json({ correct: true, alreadyAnswered: true, runComplete: false })
+    const correct = String(body.answer).trim().slice(0, 100) === String(item.correctAnswer).trim()
+    q.attempts = (q.attempts || 0) + 1
+    if (correct) { q.correct = true; if (q.attempts === 1) q.firstTryCorrect = true }
+    const allCorrect = run.questions.every((x) => x.correct)
+    const correctCount = run.questions.filter((x) => x.correct).length
+    if (allCorrect) {
+      const firstTry = run.questions.every((x) => x.firstTryCorrect === true)
+      const alreadyEarned = (await funStarInfo(db, kid.id)).osStarDates.has(run.date)
+      await osCol.updateOne({ id: run.id }, { $set: { questions: run.questions, status: 'completed', firstTry, completedAt: new Date() } })
+      const stats = await kidStats(db, kid, run.date)
+      return json({
+        correct: true, runComplete: true, correctCount, perfect: firstTry,
+        starsEarned: firstTry && !alreadyEarned ? FUN_STARS : 0, starsAlreadyEarnedToday: alreadyEarned,
+        totalStars: stats.totalStars, starsToday: stats.todayStars,
+      })
+    }
+    await osCol.updateOne({ id: run.id }, { $set: { questions: run.questions } })
+    return json({ correct, correctCount, total: run.questions.length, runComplete: false })
+  }
+
+  // ---- exit an Order and Shapes run ----  POST /api/ordershapes/:id/exit
+  if (parts[0] === 'ordershapes' && parts[2] === 'exit' && method === 'POST') {
+    const osCol = db.collection('orderShapesRuns')
+    const run = await osCol.findOne({ id: parts[1] })
+    if (!run) return json({ error: 'Run not found' }, 404)
+    const kid = await kidsCol.findOne({ id: run.kidId, userId: parent.id })
+    if (!kid) return unauthorized()
+    if (run.status === 'in_progress') await osCol.updateOne({ id: run.id }, { $set: { status: 'exited' } })
+    return json({ ok: true })
   }
 
   return json({ error: 'Not found' }, 404)

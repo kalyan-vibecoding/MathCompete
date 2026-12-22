@@ -20,9 +20,10 @@ import {
   Check, RotateCcw, Volume2, VolumeX, Plus, Star, Pencil, LogOut, Delete, Heart,
   PartyPopper, CalendarDays, Flame, ArrowUp, ArrowDown, Sparkles, DoorOpen, Zap, Palette,
   Divide, Minus, X as XIcon, ArrowLeft, Puzzle, Dumbbell, ChevronRight, Lock,
-  BarChart3, ShieldCheck,
+  BarChart3, ShieldCheck, Brain, Calculator,
 } from 'lucide-react'
 import { useId } from 'react'
+import { MENTAL_TILES, tilesForGrade, genTilePage, genPuzzlePage } from '@/lib/mentalMath'
 
 const CLIENT_ID = process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID
 const today = () => new Date().toLocaleDateString('en-CA') // YYYY-MM-DD (device local)
@@ -52,6 +53,7 @@ function useSound(enabledRef) {
   }
   const beep = (freqs, dur = 0.18, gain = 0.11, type = 'sine') => {
     if (!enabledRef.current) return
+    gain = Math.min(gain, 0.12) // volume cap
     const ctx = getCtx(); if (!ctx) return
     if (ctx.state === 'suspended') ctx.resume()
     let t = ctx.currentTime
@@ -64,10 +66,41 @@ function useSound(enabledRef) {
       osc.start(t); osc.stop(t + dur); t += dur * 0.85
     })
   }
+  // V1.6: 3 groups x 5 variants, random, never the same variant twice in a row. Mistakes are soft,
+  // short (< 1s) and playful. Volume capped (gain <= 0.12). Silent when the kid's sound is off.
+  const lastRef = useRef({})
+  const play = (group, variants) => {
+    const last = lastRef.current[group]
+    let i = Math.floor(Math.random() * variants.length)
+    if (variants.length > 1 && i === last) i = (i + 1 + Math.floor(Math.random() * (variants.length - 1))) % variants.length
+    lastRef.current[group] = i
+    variants[i]()
+  }
+  const CORRECT = [
+    () => beep([784, 1047], 0.16, 0.1, 'sine'),
+    () => beep([659, 880, 1175], 0.12, 0.09, 'triangle'),
+    () => beep([988, 1319], 0.12, 0.08, 'sine'),
+    () => beep([523, 784, 1047], 0.1, 0.09, 'triangle'),
+    () => beep([880, 1109, 1319], 0.09, 0.08, 'sine'),
+  ]
+  const COMPLETE = [
+    () => beep([523, 659, 784, 1047, 1319], 0.22, 0.11, 'triangle'),
+    () => beep([392, 523, 659, 784, 1047], 0.2, 0.1, 'sine'),
+    () => beep([659, 784, 988, 1319, 1568], 0.18, 0.1, 'triangle'),
+    () => beep([523, 523, 784, 784, 1047], 0.16, 0.1, 'triangle'),
+    () => beep([440, 554, 659, 880, 1109, 1319], 0.16, 0.1, 'sine'),
+  ]
+  const MISTAKE = [
+    () => beep([330, 262], 0.22, 0.07, 'sine'),
+    () => beep([392, 330], 0.18, 0.06, 'triangle'),
+    () => beep([294, 247], 0.2, 0.06, 'sine'),
+    () => beep([440, 392, 349], 0.14, 0.06, 'sine'),
+    () => beep([349, 294], 0.24, 0.06, 'triangle'),
+  ]
   return {
-    correct: () => beep([784, 1047], 0.16, 0.1, 'sine'),
-    wrong: () => beep([196, 165], 0.28, 0.09, 'sine'),
-    fanfare: () => beep([523, 659, 784, 1047, 1319], 0.22, 0.11, 'triangle'),
+    correct: () => play('correct', CORRECT),
+    wrong: () => play('mistake', MISTAKE),
+    fanfare: () => play('complete', COMPLETE),
   }
 }
 
@@ -238,7 +271,7 @@ export default function App() {
     <div className="min-h-screen">
       <ThemeBg theme={activeKid?.theme} active={mode !== null} reduced={reducedMotion} brand={!activeKid} />
 
-      <header className="sticky top-0 z-20 bg-white/90 backdrop-blur border-b border-slate-200">
+      <header className="sticky top-0 z-20 bg-white/90 backdrop-blur border-b border-slate-200 pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
         <div className="max-w-3xl mx-auto px-4 h-14 flex items-center justify-between gap-2">
           <button onClick={goHome} className="flex items-center gap-2 font-extrabold text-lg sm:text-xl text-indigo-700 font-display">
             <Sparkles className="w-6 h-6" /> MathCompete
@@ -274,11 +307,11 @@ export default function App() {
         )}
 
         {activeKid && mode === 'practice' && (
-          <PracticeSection grade={activeKid.grade} theme={theme} sound={sound} onExit={goHome} />
+          <PracticeSection grade={activeKid.grade} step={activeKid.difficultyStep || 0} theme={theme} sound={sound} onExit={goHome} />
         )}
 
         {activeKid && mode === 'funmath' && !funSub && (
-          <FunMathPicker theme={theme} onPick={setFunSub} onExit={goHome} />
+          <FunMathPicker kid={activeKid} theme={theme} onPick={setFunSub} onExit={goHome} />
         )}
 
         {activeKid && mode === 'funmath' && funSub === 'read' && (
@@ -288,7 +321,11 @@ export default function App() {
         )}
 
         {activeKid && mode === 'funmath' && funSub === 'ordershapes' && (
-          <OrderShapes kid={activeKid} theme={theme} sound={sound} api={api} onExit={goHome} />
+          <OrderShapes kid={activeKid} theme={theme} sound={sound} reducedMotion={reducedMotion} api={api} onDone={refreshActiveKid} onExit={goHome} />
+        )}
+
+        {activeKid && mode === 'funmath' && funSub === 'puzzles' && (
+          <TilePlayer mode="puzzles" grade={activeKid.grade} step={activeKid.difficultyStep || 0} theme={theme} sound={sound} onExit={goHome} />
         )}
 
         {activeKid && mode === 'normal' && set && (
@@ -494,7 +531,7 @@ function Picker({ kids, onSelect, onAdd, api, onParent }) {
                     </button>
                   ))}
                 </div>
-                <p className="text-xs text-slate-500">Unlock {AVATAR_IDS.length - START_AVATARS.length} more characters with perfect Read and Think runs!</p>
+                <p className="text-sm text-slate-600">Unlock {AVATAR_IDS.length - START_AVATARS.length} more characters with perfect Read and Think runs!</p>
               </div>
               {err && <p className="text-sm text-red-600">{err}</p>}
               <p className="pt-1">
@@ -561,11 +598,11 @@ function KidHome({ kid, theme, busy, onPlay, onSpeed, onToggleSound, onGradeChan
         <Card className="p-6 text-center bg-white/90 border-emerald-200">
           <div className="text-4xl mb-2">🌙</div>
           <h3 className="text-xl font-extrabold text-emerald-800 font-display">Great work today!</h3>
-          <p className="text-emerald-700 mt-1">You finished both practice sets. Come back tomorrow!</p>
+          <p className="text-emerald-700 mt-1">You finished both Allrounder tests. Come back tomorrow!</p>
         </Card>
       ) : (
         <Button onClick={onPlay} disabled={busy} className={`w-full h-20 text-2xl sm:text-3xl font-extrabold rounded-2xl shadow-lg text-white ${theme.solid} font-display`}>
-          {busy ? 'Getting ready…' : `▶ Practice (${2 - kid.todayCompleted} left)`}
+          {busy ? 'Getting ready…' : `Allrounder test (${2 - kid.todayCompleted} left)`}
         </Button>
       )}
 
@@ -587,12 +624,12 @@ function KidHome({ kid, theme, busy, onPlay, onSpeed, onToggleSound, onGradeChan
         <button onClick={onPractice} className="rounded-2xl p-5 bg-white/95 border-2 border-slate-200 hover:border-indigo-400 flex flex-col items-center gap-2 shadow-sm active:scale-95 min-h-[100px]">
           <Dumbbell className="w-8 h-8 text-indigo-600" />
           <span className="text-lg font-extrabold text-slate-800 font-display">Just Practice</span>
-          <span className="text-xs text-slate-500">No stars, no timer</span>
+          <span className="text-sm text-slate-600">No stars, no timer</span>
         </button>
         <button onClick={onFunMath} className="rounded-2xl p-5 bg-white/95 border-2 border-slate-200 hover:border-fuchsia-400 flex flex-col items-center gap-2 shadow-sm active:scale-95 min-h-[100px]">
           <Puzzle className="w-8 h-8 text-fuchsia-600" />
           <span className="text-lg font-extrabold text-slate-800 font-display">Fun Math</span>
-          <span className="text-xs text-slate-500">Word problems · win a character</span>
+          <span className="text-sm text-slate-600 text-center">Read and Think · Order and Shapes · Brain Puzzles</span>
         </button>
       </div>
 
@@ -600,8 +637,11 @@ function KidHome({ kid, theme, busy, onPlay, onSpeed, onToggleSound, onGradeChan
         <Card className="p-4 bg-white/95">
           <h3 className="font-bold text-slate-700 mb-1 font-display">Your history</h3>
           <p className="text-sm text-slate-500 mb-1">{kid.daysPlayed} days played, {fmtStars(kid.totalStars)} stars earned</p>
-          <p data-testid="funmath-completed" className="text-sm font-semibold text-fuchsia-700 mb-3 flex items-center gap-1">
+          <p data-testid="funmath-completed" className="text-sm font-semibold text-fuchsia-700 mb-1 flex items-center gap-1">
             <Puzzle className="w-4 h-4" /> Fun Math completed: {kid.funMathCompleted || 0} {kid.funMathCompleted === 1 ? 'time' : 'times'}
+          </p>
+          <p data-testid="funmath-days" className="text-sm font-semibold text-indigo-700 mb-3">
+            Fun Math days: {kid.funMathDays || 0}{kid.lastFunMathDay ? ` · Last Fun Math day: ${kid.lastFunMathDay}` : ''}
           </p>
           <div className="flex flex-wrap gap-2">
             {(kid.history || []).slice(-14).map((h) => (
@@ -649,7 +689,7 @@ function StatBox({ icon, label, value }) {
     <Card className="p-3 text-center bg-white/95">
       <div className="flex justify-center text-indigo-500 mb-1">{icon}</div>
       <div className="text-2xl font-extrabold text-slate-800 font-display">{value}</div>
-      <div className="text-xs text-slate-500 font-medium">{label}</div>
+      <div className="text-sm text-slate-600 font-medium">{label}</div>
     </Card>
   )
 }
@@ -695,12 +735,12 @@ function PadKey({ children, onClick, variant, ariaLabel }) {
 }
 
 const PAD_DIGITS = ['1', '2', '3', '4', '5', '6', '7', '8', '9']
-function NumberPad({ onDigit, onClear, onBack, onSubmit, submitDisabled, submitClass }) {
+function NumberPad({ onDigit, onClear, onBack, onSubmit, submitDisabled, submitClass, extraKey }) {
   return (
-    <div className="pb-4">
+    <div className="pb-[max(1rem,env(safe-area-inset-bottom))]">
       <div className="grid grid-cols-3 gap-2 max-w-sm mx-auto">
         {PAD_DIGITS.map((d) => <PadKey key={d} onClick={() => onDigit(d)}>{d}</PadKey>)}
-        <PadKey onClick={onClear} variant="muted" ariaLabel="Clear">C</PadKey>
+        {extraKey ? <PadKey onClick={() => onDigit(extraKey)} variant="muted" ariaLabel="Decimal point">{extraKey}</PadKey> : <PadKey onClick={onClear} variant="muted" ariaLabel="Clear">C</PadKey>}
         <PadKey onClick={() => onDigit('0')}>0</PadKey>
         <PadKey onClick={onBack} variant="muted" ariaLabel="Delete"><Delete className="w-7 h-7" /></PadKey>
       </div>
@@ -1064,7 +1104,7 @@ function AvatarPicker({ kid, onSave, onClose }) {
             )
           })}
         </div>
-        <p className="text-xs text-slate-500 mt-2">Earn locked characters with a perfect Read and Think run!</p>
+        <p className="text-sm text-slate-600 mt-2">Earn locked characters with a perfect Read and Think run!</p>
       </div>
       <div className="flex gap-2 pt-2">
         <Button variant="outline" onClick={onClose} className="flex-1 h-12">Cancel</Button>
@@ -1096,7 +1136,7 @@ function genTable(table) {
   return Array.from({ length: 10 }, (_, i) => ({ id: 't' + (i + 1), display: `${table} \u00d7 ${i + 1} =`, answer: table * (i + 1) }))
 }
 
-function PracticeSection({ grade, theme, sound, onExit }) {
+function PracticeSection({ grade, step = 0, theme, sound, onExit }) {
   const [op, setOp] = useState(null)     // add|sub|div|mul
   const [table, setTable] = useState(null)
   const [items, setItems] = useState([]) // {id, display, answer, value, locked}
@@ -1133,6 +1173,11 @@ function PracticeSection({ grade, theme, sound, onExit }) {
     </div>
   )
 
+  // V1.6 Phase 8: mental math tiles (grade + step), one question at a time
+  if (op && op.startsWith('t:')) return (
+    <TilePlayer mode="tile" tile={op.slice(2)} grade={grade} step={step} theme={theme} sound={sound} onExit={() => setOp(null)} />
+  )
+
   if (!op) return (
     <div>
       <Header title="Just Practice" />
@@ -1141,6 +1186,15 @@ function PracticeSection({ grade, theme, sound, onExit }) {
         {[['add', 'Addition', <Plus key="a" className="w-8 h-8" />], ['sub', 'Subtraction', <Minus key="s" className="w-8 h-8" />], ['div', 'Division', <Divide key="d" className="w-8 h-8" />], ['mul', 'Multiplication', <XIcon key="m" className="w-8 h-8" />]].map(([k, label, icon]) => (
           <button key={k} onClick={() => startOp(k)} className={`${theme.solid} text-white rounded-2xl p-6 flex flex-col items-center gap-2 shadow-lg active:scale-95 min-h-[110px] font-display`}>
             {icon}<span className="text-xl font-extrabold">{label}</span>
+          </button>
+        ))}
+      </div>
+      <h3 className="text-center text-lg font-extrabold text-slate-800 mt-8 mb-3 font-display">Mental Math</h3>
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 max-w-xl mx-auto" data-testid="mental-tiles">
+        {tilesForGrade(grade).map((t) => (
+          <button key={t.key} data-testid={`tile-${t.key}`} onClick={() => setOp('t:' + t.key)} className="rounded-2xl p-4 bg-white/95 border-2 border-slate-200 hover:border-indigo-400 flex flex-col items-center justify-center gap-1 shadow-sm active:scale-95 min-h-[84px] font-display">
+            <Calculator className="w-6 h-6 text-indigo-600" />
+            <span className="text-base font-extrabold text-slate-800 text-center leading-tight">{t.label}</span>
           </button>
         ))}
       </div>
@@ -1189,10 +1243,19 @@ function PracticeSection({ grade, theme, sound, onExit }) {
 }
 
 // ============================ V1.2: Fun Math =================================
+// V1.6: shared "stars" line for Fun Math results
+function FunStarsLine({ data }) {
+  if (!data) return null
+  if (data.starsEarned > 0) return <p data-testid="fun-stars-earned" className="text-2xl font-extrabold text-amber-600 mt-2 flex items-center justify-center gap-1"><Star className="w-7 h-7 fill-amber-400 text-amber-400" /> +{data.starsEarned} stars!</p>
+  if (data.perfect && data.starsAlreadyEarnedToday) return <p data-testid="fun-stars-already" className="text-base font-semibold text-slate-600 mt-2">Stars already earned today. Great practice!</p>
+  return <p data-testid="fun-stars-none" className="text-base font-semibold text-slate-600 mt-2">Get every answer right on the first try to earn 2 ⭐</p>
+}
+
 function FunMath({ kid, theme, sound, reducedMotion, api, onExit, onDone }) {
   const [run, setRun] = useState(null)
   const [idx, setIdx] = useState(0)
   const [typed, setTyped] = useState('')
+  const [frac, setFrac] = useState({ n: '', d: '', box: 'n' })
   const [feedback, setFeedback] = useState(null)
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState(null)
@@ -1208,20 +1271,43 @@ function FunMath({ kid, theme, sound, reducedMotion, api, onExit, onDone }) {
   }, [api, kid.id])
 
   const q = run?.questions[idx]
-  const submit = async () => {
-    if (!q || typed === '' || busy) return
+  const aType = q?.answerType || 'integer'
+  const ready = aType === 'fraction' ? frac.n !== '' && frac.d !== '' : typed !== '' && typed !== '.'
+  const resetInput = () => { setTyped(''); setFrac({ n: '', d: '', box: 'n' }) }
+
+  const send = async (payload) => {
+    if (!q || busy) return
     setBusy(true)
-    const { data } = await api(`/api/funmath/${run.id}/answer`, { method: 'POST', body: JSON.stringify({ questionId: q.id, answer: Number(typed) }) })
-    setBusy(false); if (!data) return
+    const { data } = await api(`/api/funmath/${run.id}/answer`, { method: 'POST', body: JSON.stringify({ questionId: q.id, ...payload }) })
+    setBusy(false); if (!data || data.error) return
     if (data.correct) {
-      sound.correct(); setFeedback({ type: 'correct' }); setTyped('')
+      sound.correct(); setFeedback({ type: 'correct' }); resetInput()
       if (data.runComplete) { sound.fanfare(); if (!reducedMotion) fireConfetti(true, theme.name, reducedMotion); setResult(data); onDone() }
       else setTimeout(() => { setFeedback(null); setIdx((i) => i + 1) }, 600)
-    } else { sound.wrong(); setFeedback({ type: 'wrong' }); setTyped(''); setTimeout(() => setFeedback(null), 900) }
+    } else { sound.wrong(); setFeedback({ type: 'wrong' }); resetInput(); setTimeout(() => setFeedback(null), 900) }
   }
+  const submit = () => {
+    if (!ready) return
+    if (aType === 'fraction') return send({ numerator: Number(frac.n), denominator: Number(frac.d) })
+    return send({ answer: aType === 'decimal' ? typed : Number(typed) })
+  }
+  const digit = (d) => {
+    if (aType === 'fraction') { setFrac((f) => ({ ...f, [f.box]: (f[f.box] + d).slice(0, 4) })); return }
+    if (d === '.') { setTyped((t) => (t.includes('.') ? t : (t || '0') + '.')); return }
+    setTyped((t) => (t + d).slice(0, 8))
+  }
+  const back = () => { if (aType === 'fraction') setFrac((f) => ({ ...f, [f.box]: f[f.box].slice(0, -1) })); else setTyped((t) => t.slice(0, -1)) }
+  const clear = () => { if (aType === 'fraction') setFrac((f) => ({ ...f, [f.box]: '' })); else setTyped('') }
 
   useEffect(() => {
-    const onKey = (e) => { if (e.key >= '0' && e.key <= '9') setTyped((t) => (t + e.key).slice(0, 6)); else if (e.key === 'Backspace') setTyped((t) => t.slice(0, -1)); else if (e.key === 'Enter') submit() }
+    if (aType === 'choice') return
+    const onKey = (e) => {
+      if (e.key >= '0' && e.key <= '9') digit(e.key)
+      else if (e.key === '.' && aType === 'decimal') digit('.')
+      else if (e.key === '/' && aType === 'fraction') setFrac((f) => ({ ...f, box: 'd' }))
+      else if (e.key === 'Backspace') back()
+      else if (e.key === 'Enter') submit()
+    }
     window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey)
   })
 
@@ -1229,7 +1315,8 @@ function FunMath({ kid, theme, sound, reducedMotion, api, onExit, onDone }) {
     <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
       <Card className="w-full max-w-md p-8 text-center bg-white shadow-2xl">
         {reducedMotion ? <div className="text-7xl mb-2">🌟</div> : <div className="text-7xl mb-2 animate-bounce">🎉</div>}
-        <h2 className="text-3xl font-extrabold text-emerald-700 font-display">Perfect run!</h2>
+        <h2 className="text-3xl font-extrabold text-emerald-700 font-display">{result.perfect ? 'Perfect run!' : 'All done!'}</h2>
+        <FunStarsLine data={result} />
         {result.avatarUnlocked ? (
           <div className="mt-4">
             <p className="text-lg font-bold text-slate-700">You unlocked a new character!</p>
@@ -1247,46 +1334,74 @@ function FunMath({ kid, theme, sound, reducedMotion, api, onExit, onDone }) {
 
   if (!run) return <div className="text-center py-20 text-slate-500 font-display">Getting your questions…</div>
 
+  const boxCls = (on) => `min-w-[90px] h-16 rounded-xl border-4 flex items-center justify-center text-3xl font-extrabold px-3 bg-white ${feedback?.type === 'correct' ? 'border-emerald-500 text-emerald-700' : feedback?.type === 'wrong' ? 'border-amber-500 text-amber-700' : on ? 'border-indigo-500 text-slate-800' : 'border-slate-300 text-slate-800'}`
+
   return (
     <div className="flex flex-col min-h-[calc(100vh-8rem)]">
       <div className="flex items-center gap-2 mb-3">
         <button onClick={() => onExit()} aria-label="Exit" className="flex items-center gap-1 h-11 px-3 rounded-full bg-white border border-slate-200 text-slate-600 font-bold shadow-sm"><DoorOpen className="w-5 h-5" /> Exit</button>
-        <div className="flex-1 flex items-center justify-center gap-1 font-extrabold text-indigo-600 font-display"><Puzzle className="w-5 h-5" /> Fun Math</div>
+        <div className="flex-1 flex items-center justify-center gap-1 font-extrabold text-indigo-600 font-display"><Puzzle className="w-5 h-5" /> Read and Think</div>
         <span className="text-sm font-bold text-slate-600 w-16 text-right">{idx + 1} / {run.total}</span>
       </div>
       <div className="flex-1 flex flex-col items-center justify-center py-2">
         <Card className="px-6 py-6 bg-white/95 shadow-md max-w-lg w-full">
           <div className="text-2xl md:text-3xl font-bold text-slate-800 text-center leading-relaxed" style={{ minHeight: '3em' }}>{q?.questionText}</div>
         </Card>
-        <div className={`mt-4 min-w-[200px] h-20 md:h-24 rounded-2xl border-4 flex items-center justify-center text-4xl md:text-5xl font-extrabold px-6 bg-white ${feedback?.type === 'correct' ? 'border-emerald-500 text-emerald-700' : feedback?.type === 'wrong' ? 'border-amber-500 text-amber-700' : 'border-slate-300 text-slate-800'}`}>{typed || <span className="text-slate-300">?</span>}</div>
+        {aType === 'choice' ? (
+          <div className="mt-5 w-full max-w-md grid grid-cols-1 gap-3" data-testid="fm-choices">
+            {(q.options || []).map((opt, i) => (
+              <button key={i} disabled={busy} onClick={() => send({ answerIndex: i })}
+                className="min-h-[56px] rounded-2xl border-2 text-xl font-extrabold px-4 py-3 active:scale-95 font-display bg-white border-slate-300 text-slate-800 hover:border-indigo-400">{opt}</button>
+            ))}
+          </div>
+        ) : aType === 'fraction' ? (
+          <div className="mt-4 flex flex-col items-center gap-1" data-testid="fm-fraction">
+            <button onClick={() => setFrac((f) => ({ ...f, box: 'n' }))} aria-label="Top number" className={boxCls(frac.box === 'n')}>{frac.n || <span className="text-slate-300">?</span>}</button>
+            <div className="w-24 h-1 bg-slate-700 rounded" />
+            <button onClick={() => setFrac((f) => ({ ...f, box: 'd' }))} aria-label="Bottom number" className={boxCls(frac.box === 'd')}>{frac.d || <span className="text-slate-300">?</span>}</button>
+            <p className="text-sm text-slate-600 mt-1">Tap a box, then type. Use simplest form.</p>
+          </div>
+        ) : (
+          <div className={`mt-4 min-w-[200px] h-20 md:h-24 rounded-2xl border-4 flex items-center justify-center text-4xl md:text-5xl font-extrabold px-6 bg-white ${feedback?.type === 'correct' ? 'border-emerald-500 text-emerald-700' : feedback?.type === 'wrong' ? 'border-amber-500 text-amber-700' : 'border-slate-300 text-slate-800'}`}>{typed || <span className="text-slate-300">?</span>}</div>
+        )}
         <div className="h-8 mt-2 flex items-center" role="status" aria-live="polite">
           {feedback?.type === 'correct' && <div className="flex items-center gap-1 text-emerald-600 font-extrabold"><Check className="w-6 h-6" /> Nice!</div>}
           {feedback?.type === 'wrong' && <div className="flex items-center gap-1 text-amber-600 font-extrabold"><Heart className="w-6 h-6" /> Almost! Try again</div>}
         </div>
       </div>
-      <NumberPad onDigit={(d) => setTyped((t) => (t + d).slice(0, 6))} onClear={() => setTyped('')} onBack={() => setTyped((t) => t.slice(0, -1))} onSubmit={submit} submitDisabled={busy || typed === ''} submitClass={theme.solid} />
+      {aType !== 'choice' && (
+        <NumberPad onDigit={digit} onClear={clear} onBack={back} onSubmit={submit} submitDisabled={busy || !ready} submitClass={theme.solid} extraKey={aType === 'decimal' ? '.' : undefined} />
+      )}
     </div>
   )
 }
 
 // ============================ V1.3: Fun Math sub-section picker ==============
-function FunMathPicker({ theme, onPick, onExit }) {
+function FunMathPicker({ kid, theme, onPick, onExit }) {
+  const Earned = ({ on }) => on ? <span className="text-sm font-bold text-emerald-700 bg-emerald-50 rounded-full px-2 py-0.5">⭐ Stars earned today</span> : null
   return (
     <div>
       <div className="flex items-center gap-2 mb-4">
         <button onClick={onExit} aria-label="Exit" className="flex items-center gap-1 h-11 px-3 rounded-full bg-white border border-slate-200 text-slate-600 font-bold shadow-sm"><ArrowLeft className="w-5 h-5" /> Back</button>
         <h2 className="text-2xl font-extrabold text-slate-800 font-display flex-1 text-center pr-16">Fun Math</h2>
       </div>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-lg mx-auto">
-        <button onClick={() => onPick('read')} className="rounded-2xl p-6 bg-white/95 border-2 border-slate-200 hover:border-fuchsia-400 flex flex-col items-center gap-2 shadow-sm active:scale-95 min-h-[140px]">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-2xl mx-auto">
+        <button onClick={() => onPick('read')} data-testid="fun-read" className="rounded-2xl p-6 bg-white/95 border-2 border-slate-200 hover:border-fuchsia-400 flex flex-col items-center gap-2 shadow-sm active:scale-95 min-h-[150px]">
           <Puzzle className="w-9 h-9 text-fuchsia-600" />
           <span className="text-xl font-extrabold text-slate-800 font-display">Read and Think</span>
-          <span className="text-xs text-slate-600 text-center">20 word problems · win a character</span>
+          <span className="text-sm text-slate-600 text-center">20 word problems · win a character · perfect run = 2 ⭐</span>
+          <Earned on={kid?.readThinkStarsToday} />
         </button>
-        <button onClick={() => onPick('ordershapes')} className="rounded-2xl p-6 bg-white/95 border-2 border-slate-200 hover:border-indigo-400 flex flex-col items-center gap-2 shadow-sm active:scale-95 min-h-[140px]">
+        <button onClick={() => onPick('ordershapes')} data-testid="fun-ordershapes" className="rounded-2xl p-6 bg-white/95 border-2 border-slate-200 hover:border-indigo-400 flex flex-col items-center gap-2 shadow-sm active:scale-95 min-h-[150px]">
           <Sparkles className="w-9 h-9 text-indigo-600" />
           <span className="text-xl font-extrabold text-slate-800 font-display">Order and Shapes</span>
-          <span className="text-xs text-slate-600 text-center">10 questions · order numbers & shapes</span>
+          <span className="text-sm text-slate-600 text-center">10 questions · perfect run = 2 ⭐</span>
+          <Earned on={kid?.orderShapesStarsToday} />
+        </button>
+        <button onClick={() => onPick('puzzles')} data-testid="fun-puzzles" className="rounded-2xl p-6 bg-white/95 border-2 border-slate-200 hover:border-amber-400 flex flex-col items-center gap-2 shadow-sm active:scale-95 min-h-[150px]">
+          <Brain className="w-9 h-9 text-amber-600" />
+          <span className="text-xl font-extrabold text-slate-800 font-display">Brain Puzzles</span>
+          <span className="text-sm text-slate-600 text-center">10 puzzles · just for fun, no stars</span>
         </button>
       </div>
     </div>
@@ -1456,93 +1571,99 @@ function ShapeSVG({ q }) {
 }
 
 // ============================ V1.3: Order and Shapes player ==================
-function OrderShapes({ kid, theme, sound, api, onExit }) {
+// V1.6: answers are checked on the server (POST /api/ordershapes/:id/answer); the client never sees them.
+function OrderShapes({ kid, theme, sound, reducedMotion, api, onExit, onDone }) {
   const [qs, setQs] = useState(null)
+  const [runId, setRunId] = useState(null)
   const [idx, setIdx] = useState(0)
   const [typed, setTyped] = useState('')
   const [feedback, setFeedback] = useState(null)
-  const [done, setDone] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState(null)
+  const [err, setErr] = useState('')
   const startedRef = useRef(false)
+
+  const start = useCallback(async () => {
+    setQs(null); setIdx(0); setResult(null); setTyped(''); setFeedback(null); setErr('')
+    const { data } = await api(`/api/kids/${kid.id}/ordershapes`, { method: 'POST', body: JSON.stringify({ date: today() }) })
+    if (data?.questions && data?.run) { setQs(data.questions); setRunId(data.run.id) } else setErr(data?.error || 'Could not load questions.')
+  }, [api, kid.id])
 
   useEffect(() => {
     if (startedRef.current) return
     startedRef.current = true
-    ;(async () => {
-      const { data } = await api(`/api/kids/${kid.id}/ordershapes`, { method: 'POST', body: JSON.stringify({ date: today() }) })
-      if (data?.questions) setQs(data.questions)
-    })()
-  }, [api, kid.id])
+    start()
+  }, [start])
 
   const q = qs?.[idx]
   const isMC = q && Array.isArray(q.options) && q.options.length > 0
-  // Guarantee the correct answer is always one of the choices shown (defends against any bank drift)
-  const options = (() => {
-    if (!isMC) return []
-    const ans = String(q.correctAnswer).trim()
-    if (q.options.some((o) => String(o).trim() === ans)) return q.options
-    const copy = [...q.options]
-    copy[copy.length - 1] = q.correctAnswer
-    return copy
-  })()
+  const isText = q?.questionType === 'text_choice'
 
-  const advance = () => {
-    setTyped(''); setFeedback(null)
-    if (idx + 1 >= qs.length) { sound.fanfare(); setDone(true) }
-    else setIdx((i) => i + 1)
+  const check = async (val) => {
+    if (!q || busy || !runId) return
+    setBusy(true)
+    const { data } = await api(`/api/ordershapes/${runId}/answer`, { method: 'POST', body: JSON.stringify({ questionId: q.id, answer: String(val) }) })
+    setBusy(false)
+    if (!data || data.error) return
+    if (data.correct) {
+      sound.correct(); setFeedback({ type: 'correct', val: String(val) })
+      if (data.runComplete) {
+        setTimeout(() => { sound.fanfare(); if (data.starsEarned > 0) fireConfetti(true, theme.name, reducedMotion); setResult(data); onDone?.() }, 500)
+      } else setTimeout(() => { setTyped(''); setFeedback(null); setIdx((i) => i + 1) }, 650)
+    } else { sound.wrong(); setFeedback({ type: 'wrong' }); setTyped(''); setTimeout(() => setFeedback(null), 800) }
   }
-  const check = (val) => {
-    const ok = String(val).trim() === String(q.correctAnswer).trim()
-    if (ok) { sound.correct(); setFeedback({ type: 'correct' }); setTimeout(advance, 650) }
-    else { sound.wrong(); setFeedback({ type: 'wrong' }); setTimeout(() => setFeedback(null), 800) }
+  const exit = async () => {
+    if (runId && !result) await api(`/api/ordershapes/${runId}/exit`, { method: 'POST', body: JSON.stringify({}) })
+    onExit()
   }
 
   useEffect(() => {
-    if (isMC) return
+    if (isMC || result) return
     const onKey = (e) => { if (e.key >= '0' && e.key <= '9') setTyped((t) => (t + e.key).slice(0, 7)); else if (e.key === 'Backspace') setTyped((t) => t.slice(0, -1)); else if (e.key === 'Enter' && typed !== '') check(typed) }
     window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey)
   })
 
-  if (done) return (
-    <div className="text-center py-10">
+  if (result) return (
+    <div className="text-center py-10" data-testid="os-result">
       <div className="text-6xl mb-3">🌟</div>
-      <h2 className="text-3xl font-extrabold text-emerald-700 font-display">Nice work!</h2>
+      <h2 className="text-3xl font-extrabold text-emerald-700 font-display">{result.perfect ? 'Perfect run!' : 'Nice work!'}</h2>
       <p className="text-slate-600 mt-2">You finished 10 Order and Shapes questions.</p>
+      <FunStarsLine data={result} />
       <div className="flex gap-2 justify-center mt-5">
-        <Button onClick={() => { setQs(null); setIdx(0); setDone(false); startedRef.current = false; (async () => { const { data } = await api(`/api/kids/${kid.id}/ordershapes`, { method: 'POST', body: JSON.stringify({ date: today() }) }); if (data?.questions) { setQs(data.questions); startedRef.current = true } })() }} className={`h-14 px-6 text-lg text-white ${theme.solid} font-display`}>Play again</Button>
+        <Button onClick={start} className={`h-14 px-6 text-lg text-white ${theme.solid} font-display`}>Play again</Button>
         <Button variant="outline" onClick={onExit} className="h-14 px-6 text-lg">Done</Button>
       </div>
     </div>
   )
 
+  if (err) return <div className="text-center py-20 text-slate-600 font-display">{err} <Button variant="outline" onClick={onExit} className="ml-2">Back</Button></div>
   if (!qs) return <div className="text-center py-20 text-slate-500 font-display">Getting your questions…</div>
 
   return (
     <div className="flex flex-col min-h-[calc(100vh-8rem)]">
       <div className="flex items-center gap-2 mb-3">
-        <button onClick={onExit} aria-label="Exit" className="flex items-center gap-1 h-11 px-3 rounded-full bg-white border border-slate-200 text-slate-600 font-bold shadow-sm"><DoorOpen className="w-5 h-5" /> Exit</button>
+        <button onClick={exit} aria-label="Exit" className="flex items-center gap-1 h-11 px-3 rounded-full bg-white border border-slate-200 text-slate-600 font-bold shadow-sm"><DoorOpen className="w-5 h-5" /> Exit</button>
         <div className="flex-1 flex items-center justify-center gap-1 font-extrabold text-indigo-600 font-display"><Sparkles className="w-5 h-5" /> Order and Shapes</div>
-        <span className="text-sm font-bold text-slate-600 w-14 text-right">{idx + 1} / 10</span>
+        <span className="text-sm font-bold text-slate-600 w-14 text-right">{idx + 1} / {qs.length}</span>
       </div>
 
       <div className="flex-1 flex flex-col items-center justify-center py-2">
         <Card className="px-6 py-5 bg-white/95 shadow-md max-w-lg w-full text-center">
-          <div className="text-xl md:text-2xl font-bold text-slate-800 mb-4">{q?.prompt}</div>
-          <div className="flex justify-center min-h-[80px] items-center"><ShapeSVG q={q} /></div>
+          <div className={`text-xl md:text-2xl font-bold text-slate-800 ${isText ? '' : 'mb-4'}`}>{q?.prompt}</div>
+          {!isText && <div className="flex justify-center min-h-[80px] items-center"><ShapeSVG q={q} /></div>}
         </Card>
 
         {isMC ? (
-          <div className="mt-5 w-full max-w-md grid grid-cols-1 gap-3">
-            {options.map((opt) => (
-              <button key={opt} onClick={() => check(opt)}
-                className={`min-h-[56px] rounded-2xl border-2 text-xl font-extrabold px-4 py-3 active:scale-95 font-display bg-white ${feedback?.type === 'correct' && String(opt) === String(q.correctAnswer) ? 'border-emerald-500 text-emerald-700' : 'border-slate-300 text-slate-800 hover:border-indigo-400'}`}>
+          <div className="mt-5 w-full max-w-md grid grid-cols-1 gap-3" data-testid="os-options">
+            {q.options.map((opt) => (
+              <button key={String(opt)} disabled={busy} onClick={() => check(opt)}
+                className={`min-h-[56px] rounded-2xl border-2 text-xl font-extrabold px-4 py-3 active:scale-95 font-display bg-white ${feedback?.type === 'correct' && feedback.val === String(opt) ? 'border-emerald-500 text-emerald-700' : 'border-slate-300 text-slate-800 hover:border-indigo-400'}`}>
                 {opt}
               </button>
             ))}
           </div>
         ) : (
-          <>
-            <div className={`mt-4 min-w-[180px] h-20 rounded-2xl border-4 flex items-center justify-center text-4xl font-extrabold px-6 bg-white ${feedback?.type === 'correct' ? 'border-emerald-500 text-emerald-700' : feedback?.type === 'wrong' ? 'border-amber-500 text-amber-700' : 'border-slate-300 text-slate-800'}`}>{typed || <span className="text-slate-300">?</span>}</div>
-          </>
+          <div className={`mt-4 min-w-[180px] h-20 rounded-2xl border-4 flex items-center justify-center text-4xl font-extrabold px-6 bg-white ${feedback?.type === 'correct' ? 'border-emerald-500 text-emerald-700' : feedback?.type === 'wrong' ? 'border-amber-500 text-amber-700' : 'border-slate-300 text-slate-800'}`}>{typed || <span className="text-slate-300">?</span>}</div>
         )}
 
         <div className="h-8 mt-2 flex items-center" role="status" aria-live="polite">
@@ -1552,7 +1673,91 @@ function OrderShapes({ kid, theme, sound, api, onExit }) {
       </div>
 
       {!isMC && (
-        <NumberPad onDigit={(d) => setTyped((t) => (t + d).slice(0, 7))} onClear={() => setTyped('')} onBack={() => setTyped((t) => t.slice(0, -1))} onSubmit={() => typed !== '' && check(typed)} submitDisabled={typed === ''} submitClass={theme.solid} />
+        <NumberPad onDigit={(d) => setTyped((t) => (t + d).slice(0, 7))} onClear={() => setTyped('')} onBack={() => setTyped((t) => t.slice(0, -1))} onSubmit={() => typed !== '' && check(typed)} submitDisabled={typed === '' || busy} submitClass={theme.solid} />
+      )}
+    </div>
+  )
+}
+
+// ============================ V1.6 Phase 8: Mental math tiles + Brain Puzzles player ==========
+// Client-generated, unscored, stores nothing. 10 per page, one at a time, retries allowed.
+function PyramidView({ rows }) {
+  return (
+    <div className="flex flex-col items-center gap-1 my-2" data-testid="pyramid">
+      {rows.map((r, i) => (
+        <div key={i} className="flex gap-1">
+          {r.map((v, j) => (
+            <div key={j} className={`min-w-[48px] h-11 px-2 rounded-lg border-2 flex items-center justify-center text-lg font-extrabold font-display ${v === null ? 'border-indigo-500 bg-indigo-50 text-indigo-700' : 'border-slate-300 bg-white text-slate-800'}`}>{v === null ? '?' : v}</div>
+          ))}
+        </div>
+      ))}
+    </div>
+  )
+}
+function TilePlayer({ mode, tile, grade, step, theme, sound, onExit }) {
+  const makePage = (prev) => (mode === 'puzzles' ? genPuzzlePage(grade, step, 10, prev) : genTilePage(tile, grade, step, 10, prev))
+  const [items, setItems] = useState(() => makePage(null))
+  const [idx, setIdx] = useState(0)
+  const [typed, setTyped] = useState('')
+  const [feedback, setFeedback] = useState(null)
+  const [done, setDone] = useState(false)
+  const it = items[idx]
+  const title = mode === 'puzzles' ? 'Brain Puzzles' : (MENTAL_TILES.find((t) => t.key === tile)?.label || 'Practice')
+  const check = (val) => {
+    if (!it || feedback?.type === 'correct') return
+    const ok = it.answerType === 'choice' ? val === it.answer : Number(val) === it.answer
+    if (ok) {
+      sound.correct(); setFeedback({ type: 'correct', val })
+      setTimeout(() => { setTyped(''); setFeedback(null); if (idx + 1 >= items.length) { sound.fanfare(); setDone(true) } else setIdx((i) => i + 1) }, 600)
+    } else { sound.wrong(); setFeedback({ type: 'wrong' }); setTyped(''); setTimeout(() => setFeedback(null), 800) }
+  }
+  const nextPage = () => { const prev = new Set(items.map((x) => x.prompt)); setItems(makePage(prev)); setIdx(0); setDone(false) }
+  useEffect(() => {
+    if (!it || it.answerType === 'choice' || done) return
+    const onKey = (e) => { if (e.key >= '0' && e.key <= '9') setTyped((t) => (t + e.key).slice(0, 8)); else if (e.key === 'Backspace') setTyped((t) => t.slice(0, -1)); else if (e.key === 'Enter' && typed !== '') check(typed) }
+    window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey)
+  })
+  if (done) return (
+    <div className="text-center py-10" data-testid="tile-done">
+      <div className="text-6xl mb-3">🧠</div>
+      <h2 className="text-3xl font-extrabold text-emerald-700 font-display">Great thinking!</h2>
+      <p className="text-slate-600 mt-2">You finished 10 {mode === 'puzzles' ? 'puzzles' : 'questions'}. Just for practice, no stars.</p>
+      <div className="flex gap-2 justify-center mt-5">
+        <Button onClick={nextPage} className={`h-14 px-6 text-lg text-white ${theme.solid} font-display`}>Next page</Button>
+        <Button variant="outline" onClick={onExit} className="h-14 px-6 text-lg">Done</Button>
+      </div>
+    </div>
+  )
+  if (!it) return <div className="text-center py-20 text-slate-500 font-display">Getting ready…</div>
+  return (
+    <div className="flex flex-col min-h-[calc(100vh-8rem)]">
+      <div className="flex items-center gap-2 mb-3">
+        <button onClick={onExit} aria-label="Exit" className="flex items-center gap-1 h-11 px-3 rounded-full bg-white border border-slate-200 text-slate-600 font-bold shadow-sm"><DoorOpen className="w-5 h-5" /> Exit</button>
+        <div className="flex-1 flex items-center justify-center gap-1 font-extrabold text-indigo-600 font-display">{mode === 'puzzles' ? <Brain className="w-5 h-5" /> : <Calculator className="w-5 h-5" />} {title}</div>
+        <span className="text-sm font-bold text-slate-600 w-14 text-right" data-testid="tile-progress">{idx + 1} / {items.length}</span>
+      </div>
+      <div className="flex-1 flex flex-col items-center justify-center py-2">
+        <Card className="px-6 py-5 bg-white/95 shadow-md max-w-lg w-full text-center">
+          <div data-testid="tile-prompt" className="text-2xl md:text-3xl font-bold text-slate-800 leading-relaxed">{it.prompt}</div>
+          {it.sub && <div className="text-base text-slate-600 mt-1">{it.sub}</div>}
+          {it.visual?.type === 'pyramid' && <PyramidView rows={it.visual.rows} />}
+        </Card>
+        {it.answerType === 'choice' ? (
+          <div className={`mt-5 w-full max-w-md grid ${it.options.length === 3 ? 'grid-cols-3' : 'grid-cols-2'} gap-3`}>
+            {it.options.map((opt) => (
+              <button key={opt} onClick={() => check(opt)} className={`min-h-[64px] rounded-2xl border-2 text-3xl font-extrabold active:scale-95 font-display bg-white ${feedback?.type === 'correct' && feedback.val === opt ? 'border-emerald-500 text-emerald-700' : 'border-slate-300 text-slate-800 hover:border-indigo-400'}`}>{opt}</button>
+            ))}
+          </div>
+        ) : (
+          <div className={`mt-4 min-w-[180px] h-20 rounded-2xl border-4 flex items-center justify-center text-4xl font-extrabold px-6 bg-white ${feedback?.type === 'correct' ? 'border-emerald-500 text-emerald-700' : feedback?.type === 'wrong' ? 'border-amber-500 text-amber-700' : 'border-slate-300 text-slate-800'}`}>{typed || <span className="text-slate-300">?</span>}</div>
+        )}
+        <div className="h-8 mt-2 flex items-center" role="status" aria-live="polite">
+          {feedback?.type === 'correct' && <div className="flex items-center gap-1 text-emerald-600 font-extrabold"><Check className="w-6 h-6" /> Yes!</div>}
+          {feedback?.type === 'wrong' && <div className="flex items-center gap-1 text-amber-600 font-extrabold"><Heart className="w-6 h-6" /> Try again</div>}
+        </div>
+      </div>
+      {it.answerType !== 'choice' && (
+        <NumberPad onDigit={(d) => setTyped((t) => (t + d).slice(0, 8))} onClear={() => setTyped('')} onBack={() => setTyped((t) => t.slice(0, -1))} onSubmit={() => typed !== '' && check(typed)} submitDisabled={typed === ''} submitClass={theme.solid} />
       )}
     </div>
   )
@@ -1661,6 +1866,7 @@ function HigBar({ value, color }) {
 
 function ParentDashboard({ kids, api, onClose }) {
   const [selId, setSelId] = useState(kids[0]?.id || null)
+  const [win, setWin] = useState('d7') // V1.6: 7 / 30 day toggle
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -1732,7 +1938,7 @@ function ParentDashboard({ kids, api, onClose }) {
             </div>
 
             {/* activity */}
-            <HigSection title="Activity" footer="An active day is any day with a finished practice set, a finished Speed Math round, or Fun Math answers. The streak counts days in a row with a finished practice set.">
+            <HigSection title="Activity" footer="An active day is any day with a finished Allrounder test, a finished Speed Math round, or Fun Math answers. The streak counts days in a row with a finished Allrounder test.">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <HigTile testid="dash-active-7" label="Active days" value={`${d.activity.activeDaysLast7}/7`} sub="last 7 days" color="#007AFF" />
                 <HigTile testid="dash-active-30" label="Active days" value={d.activity.activeDaysLast30} sub="last 30 days" />
@@ -1758,7 +1964,46 @@ function ParentDashboard({ kids, api, onClose }) {
             </HigSection>
 
             {/* practice sets */}
-            <HigSection title="Practice sets" footer="First-try accuracy is the share of problems answered correctly on the first attempt.">
+            <HigSection title="Accuracy by exercise" footer="Accuracy = answers right on the first try ÷ answers tried. Completion = finished ÷ started (left early or expired counts as not finished). Only graded activities are shown.">
+              <div className="mb-2.5 bg-[#767680]/[0.12] rounded-[9px] p-[2px] flex max-w-[240px]" role="tablist" aria-label="Time range">
+                {[['d7', 'Last 7 days'], ['d30', 'Last 30 days']].map(([k, l]) => (
+                  <button key={k} role="tab" aria-selected={win === k} data-testid={`dash-win-${k}`} onClick={() => setWin(k)}
+                    className={`flex-1 h-8 rounded-[7px] text-[13px] font-semibold transition ${win === k ? 'bg-white shadow-[0_3px_8px_rgba(0,0,0,0.12)]' : 'text-black/80'}`}>{l}</button>
+                ))}
+              </div>
+              {d.graded && (() => {
+                const G = d.graded[win]
+                const rows = [
+                  ['Allrounder test', G.allrounder, 'tests'],
+                  ['Speed Math', G.speed, 'rounds'],
+                  ['Read and Think', G.readThink, 'runs'],
+                  ['Order and Shapes', G.orderShapes, 'runs'],
+                ]
+                return (
+                  <div className="bg-white rounded-[12px] overflow-hidden" data-testid="dash-graded">
+                    {rows.map(([label, x, unit], i) => {
+                      const acc = x.accuracy === null ? (x.notTracked ? 'Not tracked yet' : x.started > 0 ? 'Not tracked yet' : 'No activity') : `${x.accuracy}%`
+                      return (
+                        <HigRow key={label} last={i === rows.length - 1} label={
+                          <div>
+                            <div className="flex justify-between text-[17px]"><span>{label}</span><span className={x.accuracy === null ? 'text-[#8E8E93] text-[15px]' : 'text-black font-semibold'} data-testid={`dash-acc-${i}`}>{acc}</span></div>
+                            {x.accuracy !== null && <HigBar value={x.accuracy} color={x.accuracy >= 80 ? '#34C759' : x.accuracy >= 60 ? '#FF9500' : '#FF3B30'} />}
+                            <div className="text-[13px] text-[#8E8E93] mt-1">{x.started === 0 ? `No ${unit} in this period` : `${x.completed} of ${x.started} ${unit} finished · completion ${fmtPct(x.completionRate)}`}</div>
+                            {x.byOperation?.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5 mt-1.5">
+                                {x.byOperation.map((o) => <span key={o.operation} className="text-[12px] bg-[#F2F2F7] rounded-full px-2 py-0.5 text-[#3C3C43]">{OP_LABELS[o.operation] || o.operation} {fmtPct(o.accuracy)}</span>)}
+                              </div>
+                            )}
+                          </div>
+                        } />
+                      )
+                    })}
+                  </div>
+                )
+              })()}
+            </HigSection>
+
+            <HigSection title="Allrounder test (all time)" footer="First-try accuracy is the share of problems answered correctly on the first attempt.">
               <div className="bg-white rounded-[12px] overflow-hidden">
                 <div className="p-4 flex items-center gap-4 border-b border-[#C6C6C8]/70">
                   <div className="relative">
@@ -1803,13 +2048,24 @@ function ParentDashboard({ kids, api, onClose }) {
             </HigSection>
 
             {/* fun math */}
-            <HigSection title="Fun Math · Read and Think" footer="A run is completed when all 20 word problems are answered correctly. First-try accuracy is tracked for runs played from this update on. Order and Shapes is unscored and not tracked.">
+            <HigSection title="Fun Math · Read and Think (all time)" footer="A run is completed when all 20 word problems are answered correctly. A perfect run (all right on the first try) earns 2 stars once per day, in both Read and Think and Order and Shapes.">
               <div className="bg-white rounded-[12px] overflow-hidden">
                 <HigRow label="Completed" value={<span data-testid="dash-fun-completed">{d.funMath.completed} {d.funMath.completed === 1 ? 'time' : 'times'}</span>} />
                 <HigRow label="Runs started" value={d.funMath.started} />
                 <HigRow label="Completion rate" value={fmtPct(d.funMath.completionRate)} />
                 <HigRow label="First-try accuracy" value={fmtPct(d.funMath.firstTryAccuracy)} />
-                <HigRow label="Characters unlocked" value={`${d.funMath.avatarsUnlocked} of ${d.funMath.avatarsTotal}`} last />
+                <HigRow label="Characters unlocked" value={`${d.funMath.avatarsUnlocked} of ${d.funMath.avatarsTotal}`} />
+                <HigRow label="Fun Math days" value={<span data-testid="dash-fun-days">{d.funStars?.funMathDays ?? 0}</span>} />
+                <HigRow label="Last Fun Math day" value={d.funStars?.lastFunMathDay ? fmtDay(d.funStars.lastFunMathDay) : '—'} />
+                <HigRow label="Fun Math stars" value={fmtStars(d.funStars?.total || 0)} last />
+              </div>
+            </HigSection>
+
+            <HigSection title="Practice only" footer="These are for practice. Nothing is saved, so there are no stats.">
+              <div className="bg-white rounded-[12px] overflow-hidden" data-testid="dash-practice-only">
+                <HigRow label="Just Practice" value="Practice only" />
+                <HigRow label="Mental Math tiles" value="Practice only" />
+                <HigRow label="Brain Puzzles" value="Practice only" last />
               </div>
             </HigSection>
           </>

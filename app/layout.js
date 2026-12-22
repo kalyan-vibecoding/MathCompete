@@ -20,13 +20,14 @@ const fredoka = Fredoka({
 
 export const metadata = {
   title: 'MathCompete \u2014 Daily Math Game',
-  description: 'A daily set of 30 math problems styled as a game for kids in grades 1\u20135.',
+  description: 'A daily set of 50 math problems styled as a game for kids in grades 1\u20135.',
 }
 
 export const viewport = {
   width: 'device-width',
   initialScale: 1,
-  maximumScale: 1,
+  maximumScale: 5,
+  viewportFit: 'cover',
 }
 
 export default function RootLayout({ children }) {
